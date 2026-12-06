@@ -62,11 +62,20 @@ def test_pue_calculator_real_efficiency_math():
     from ops.pue_calculator import PUECalculator
 
     calc = PUECalculator()
-    s1 = calc.record(it_power_kw=1000.0, cooling_power_kw=120.0, overhead_kw=30.0)
-    s2 = calc.record(it_power_kw=1000.0, cooling_power_kw=100.0, overhead_kw=25.0)
+    s1 = calc.record(
+        it_load_kw=1000.0,
+        total_facility_kw=1150.0,
+        cooling_kw=120.0,
+        water_consumed_litres=500.0,
+    )
+    s2 = calc.record(
+        it_load_kw=1000.0,
+        total_facility_kw=1125.0,
+        cooling_kw=100.0,
+        water_consumed_litres=450.0,
+    )
     assert s1.pue == pytest.approx(1.15)
     assert s2.pue == pytest.approx(1.125)
-    stats = calc.stats()
-    assert stats["samples"] == 2
-    assert stats["best_pue"] == pytest.approx(1.125)
+    assert s1.wci_ml_per_kwh == pytest.approx(500.0)
+    assert calc.stats()["samples"] == 2
 
