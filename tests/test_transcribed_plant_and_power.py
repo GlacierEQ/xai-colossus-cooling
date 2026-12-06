@@ -56,3 +56,17 @@ def test_power_systems_package_loads_and_exposes_orchestrator():
     mods = _load_power_package()
     assert hasattr(mods["substation"], "SubstationController")
     assert hasattr(mods["power_orchestrator"], "PowerOrchestrator")
+
+
+def test_pue_calculator_real_efficiency_math():
+    from ops.pue_calculator import PUECalculator
+
+    calc = PUECalculator()
+    s1 = calc.record(it_power_kw=1000.0, cooling_power_kw=120.0, overhead_kw=30.0)
+    s2 = calc.record(it_power_kw=1000.0, cooling_power_kw=100.0, overhead_kw=25.0)
+    assert s1.pue == pytest.approx(1.15)
+    assert s2.pue == pytest.approx(1.125)
+    stats = calc.stats()
+    assert stats["samples"] == 2
+    assert stats["best_pue"] == pytest.approx(1.125)
+
