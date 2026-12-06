@@ -1,6 +1,6 @@
 # APEX System Matrix: Pillars & Pistons
 
-> 🛡️ **CASE REF:** 1FDV-23-0001009 | **STATUS:** SEVERE PERSISTENCE ENABLED
+> 🛡️ **OPERATIONAL MODE:** PERSISTENT TELEMETRY ENABLED
 > **ACTIVE NODE:** xai-colossus-cooling
 
 This document details the global architectural alignment of all 29 repositories within the APEX / GodMind system. It establishes how this repository aligns with the "Pillars" (isolated operational domains) and "Pistons" (execution modules bridging the domains).

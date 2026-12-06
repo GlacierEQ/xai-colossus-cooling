@@ -77,7 +77,7 @@ You're looking for infrastructure engineers who understand AI at massive scale.
 ### APEX Autonomous Platform (800+ Repos)
 
 **What this is:** A proven, open-architecture orchestration system that handles:
-- Enterprise legal automation (case 1FDV-23-0001009, Hawaii Family Court)
+- Enterprise document & compliance automation workflows
 - Distributed infrastructure coordination (100K+ nodes)
 - Multi-system integration (GitHub, Notion, OneDrive, Gmail, Airtable, ClickUp)
 - Real-time decision engines

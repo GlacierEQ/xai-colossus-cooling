@@ -1,38 +1,48 @@
-# Phase 6 — Power Systems
+# Power Systems — Phase 6
 
-Dual 500 MW substations, 8 on-site 50 MW gas turbines, 24-string UPS, ATS/STS transfer switching,
-black-start sequencing, and 5-tier load shedding for xAI Colossus 2.
+Dual 500MW utility substations + 8x GE LM6000 gas turbines + UPS + ATS for xAI Colossus v2.
 
-## Architecture
+## Capacity Model
 
 ```
-Utility Grid A (500 MW) ──┐
-                          ├─► 11 kV Bus ──► ATS ──► IT Load Bus
-Utility Grid B (500 MW) ──┘         │
-                                     ├─► 8× GTG 50 MW on-site
-                                     └─► 24× UPS strings → STS → Critical bus
+  SUB-A (utility):  500 MW  ├────────────┐
+  SUB-B (utility):  500 MW  │ Utility  │──┐
+                            └────────────┘  │
+  8x GE LM6000:     440 MW (55MW each)  │──┼──> Campus 13.8kV bus
+  UPS Tier 1:        50 MW / 8 min      │  │
+  UPS Tier 2:         4 MW / 15 min     │  │
+  ----------------------------------------  │
+  TOTAL FIRM:      1,440 MW  <────────────┘
+  DESIGN LOAD:     1,435 MW
+  HEADROOM:            5 MW
 ```
 
-## Modules
+## Automation Thresholds
 
-| Module | Function |
-|---|---|
-| `controller.py` | Source capacity evaluation, turbine dispatch, telemetry |
-| `turbine_fleet.py` | 8-unit fleet model, economic dispatch, black-start sequence |
-| `ats_sts_timing.py` | Transfer timing tests, STS < 4 ms, ATS < 100 ms, 5-tier load shed |
-| `black_start.py` | 10-step IEEE C37.101 black-start runbook orchestrator |
-| `grid_orchestrator.py` | Grid A/B failure, island-mode, rebalance logic |
-| `ups_manager.py` | UPS string status, 15-minute ride-through autonomy |
+| Trigger | Action |
+|---------|--------|
+| Load >= 1,380 MW (96%) | Pre-spin 2 turbines |
+| Grid freq deviation > 0.1 Hz | ATS alert |
+| Any substation offline | ATS island mode transfer |
+| UPS SOC < 40% | Alert + load-shed non-critical |
+| UPS SOC < 20% | Emergency load shed |
+
+## Transfer Sequence
+
+1. Grid loss detected (< 2 cycles / 33ms)
+2. UPS to battery (< 4ms, static ATS)
+3. Turbines hot-start (< 10 min)
+4. At 95% V / 59.9-60.1 Hz: transfer to generator bus
+5. UPS returns to float charge via generator
+6. On grid restoration: 5-min stability hold, then retransfer
 
 ## KPIs
 
-| KPI | Target |
-|---|---|
-| Total on-site generation | 400 MW (8 × 50 MW GTG) |
-| ATS transfer time | < 100 ms |
-| STS transfer time | < 4 ms |
-| UPS ride-through | ≥ 15 min |
-| Black-start to full load | < 15 min |
-| Grid failover (islanding) | < 5 s |
-| Redundancy | N+2 all active components |
-| Load shed tiers | 5 (Tier 1 = GPU compute — never shed) |
+| Metric | Target |
+|--------|--------|
+| Grid availability | 99.9999% (six-nines) |
+| UPS transfer time | < 4 ms |
+| Generator online time | < 10 min |
+| Power factor | > 0.96 |
+| THD | < 5% |
+| Frequency deviation | < 0.1 Hz |
