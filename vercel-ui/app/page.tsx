@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { DEMO_PUE, DEMO_ZONES, summarizeLatestReadings } from '../lib/thermal-zones';
 
 // ── Types ──────────────────────────────────────────────────────────────────
 interface ThermalEvent {
@@ -29,19 +30,10 @@ interface PistonLog {
   timestamp: string;
 }
 
-interface ZoneSummary {
-  zone_id: string;
-  avg_temp: number;
-  peak_temp: number;
-  node_count: number;
-  status: 'nominal' | 'warm' | 'hot' | 'critical';
-}
-
 // ── Supabase client (edge-safe) ────────────────────────────────────────────
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL ?? '',
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? ''
-);
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const supabase = supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 function tempClass(t: number) {
@@ -77,54 +69,50 @@ export default function ColossusDashboard() {
   const [events,    setEvents]    = useState<ThermalEvent[]>([]);
   const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
   const [pistonLog, setPistonLog] = useState<PistonLog[]>([]);
-  const [zones,     setZones]     = useState<ZoneSummary[]>([]);
-  const [tick,      setTick]      = useState(0);
+  const [tick, setTick] = useState(0);
   const [connected, setConnected] = useState(false);
-  const [pue,       setPue]       = useState(1.13);
-  const [totalNodes,setTotalNodes]= useState(0);
-
-  // Fetch live data
-  const fetchData = useCallback(async () => {
-    if (!process.env.NEXT_PUBLIC_SUPABASE_URL) {
-      // Demo mode — generate synthetic data
-      setConnected(false);
-      const demoZones: ZoneSummary[] = Array.from({ length: 6 }, (_, i) => ({
-        zone_id: `ZONE-${String(i).padStart(3, '0')}`,
-        avg_temp: 62 + Math.random() * 15,
-        peak_temp: 70 + Math.random() * 18,
-        node_count: 100 + Math.floor(Math.random() * 50),
-        status: ['nominal', 'warm', 'nominal', 'hot', 'nominal', 'warm'][i] as ZoneSummary['status'],
-      }));
-      setZones(demoZones);
-      setTotalNodes(demoZones.reduce((s, z) => s + z.node_count, 0));
-      setPue(1.11 + Math.random() * 0.06);
-      return;
-    }
-
-    setConnected(true);
-    const [evRes, anRes, plRes] = await Promise.all([
-      supabase.from('colossus_thermal_events').select('*').order('timestamp', { ascending: false }).limit(20),
-      supabase.from('colossus_anomalies').select('*').order('timestamp', { ascending: false }).limit(10),
-      supabase.from('colossus_piston_log').select('*').order('timestamp', { ascending: false }).limit(15),
-    ]);
-    if (evRes.data)  setEvents(evRes.data);
-    if (anRes.data)  setAnomalies(anRes.data);
-    if (plRes.data)  setPistonLog(plRes.data);
-  }, []);
+  const zones = supabase ? summarizeLatestReadings(events) : DEMO_ZONES;
+  const totalNodes = zones.reduce((sum, zone) => sum + zone.node_count, 0);
+  const pue = supabase ? null : DEMO_PUE;
 
   useEffect(() => {
-    fetchData();
+    let active = true;
+    let pending = false;
+
+    function refresh() {
+      if (!supabase || pending) return;
+      pending = true;
+      void Promise.all([
+        supabase.from('colossus_thermal_events').select('*').order('timestamp', { ascending: false }).limit(20),
+        supabase.from('colossus_anomalies').select('*').order('timestamp', { ascending: false }).limit(10),
+        supabase.from('colossus_piston_log').select('*').order('timestamp', { ascending: false }).limit(15),
+      ]).then(([evRes, anRes, plRes]) => {
+        if (!active) return;
+        setConnected(!evRes.error);
+        if (evRes.data) setEvents(evRes.data);
+        if (anRes.data) setAnomalies(anRes.data);
+        if (plRes.data) setPistonLog(plRes.data);
+      }).catch(() => {
+        if (active) setConnected(false);
+      }).finally(() => {
+        pending = false;
+      });
+    }
+
+    refresh();
     const interval = setInterval(() => {
-      fetchData();
+      refresh();
       setTick(t => t + 1);
-      setPue(p => Math.max(1.08, Math.min(1.20, p + (Math.random() - 0.5) * 0.005)));
     }, 2000);
-    return () => clearInterval(interval);
-  }, [fetchData]);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
 
   // Real-time Supabase subscription
   useEffect(() => {
-    if (!process.env.NEXT_PUBLIC_SUPABASE_URL) return;
+    if (!supabase) return;
     const channel = supabase
       .channel('colossus-realtime')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'colossus_thermal_events' },
@@ -151,19 +139,19 @@ export default function ColossusDashboard() {
         </div>
         <div className="flex items-center gap-4 text-xs">
           <span className={connected ? 'text-apex-green' : 'text-gray-500'}>
-            {connected ? '● LIVE' : '◌ DEMO MODE'}
+            {connected ? '● LIVE' : supabase ? '◌ DATA UNAVAILABLE' : '◌ DEMO MODE'}
           </span>
           <span className="text-gray-600">TICK {String(tick).padStart(6, '0')}</span>
           <span className="text-apex-purple">RING -3</span>
-          <span className="text-gray-600">{new Date().toLocaleTimeString()}</span>
+          <span className="text-gray-600">{tick > 0 ? new Date().toLocaleTimeString() : null}</span>
         </div>
       </header>
 
       {/* ── KPI Row ── */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
         {[
-          { label: 'PUE', value: pue.toFixed(3), sub: 'target < 1.15',  color: pue < 1.15 ? 'text-apex-green' : 'text-apex-yellow' },
-          { label: 'TOTAL NODES', value: totalNodes.toLocaleString(), sub: 'GPU nodes monitored', color: 'text-apex-cyan' },
+          { label: 'PUE', value: pue?.toFixed(3) ?? '—', sub: pue === null ? 'No PUE feed' : 'Demo scenario', color: pue !== null && pue < 1.15 ? 'text-apex-green' : 'text-apex-yellow' },
+          { label: 'TOTAL NODES', value: totalNodes.toLocaleString(), sub: supabase ? 'Nodes in recent readings' : 'Demo node count', color: 'text-apex-cyan' },
           { label: 'PISTONS ACTIVE', value: `${activePistons}/12`, sub: 'stealth agents running', color: 'text-apex-purple' },
           { label: 'CRITICAL ZONES', value: criticalCount, sub: `${hotCount} hot · ${zones.length - criticalCount - hotCount} nominal`, color: criticalCount > 0 ? 'text-apex-red' : 'text-apex-green' },
         ].map(kpi => (

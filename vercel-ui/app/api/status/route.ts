@@ -1,8 +1,5 @@
 import { NextResponse } from 'next/server';
 
-// Edge Runtime — runs globally on Vercel Edge Network
-export const runtime = 'edge';
-
 export async function GET() {
   return NextResponse.json({
     system:    'APEX Colossus Cooling',

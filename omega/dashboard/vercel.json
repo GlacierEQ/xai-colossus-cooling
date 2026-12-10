@@ -1,8 +1,8 @@
 {
   "framework": "nextjs",
-  "buildCommand": "cd dashboard && npm install && npm run build",
+  "buildCommand": "cd dashboard && npm run build",
   "outputDirectory": "dashboard/.next",
-  "installCommand": "cd dashboard && npm install",
+  "installCommand": "cd dashboard && npm ci",
   "env": {
     "COLOSSUS_API_URL": "@colossus_api_url",
     "COLOSSUS_API_KEY": "@colossus_api_key",

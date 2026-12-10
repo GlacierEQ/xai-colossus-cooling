@@ -1,7 +1,7 @@
 import type { M2ARequestEnvelope } from './relevance-router'
 
 function makeMessageId(prefix: string): string {
-  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
+  const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14)
   const rand = Math.random().toString(36).slice(2, 8)
   return `${prefix}_${stamp}_${rand}`
 }

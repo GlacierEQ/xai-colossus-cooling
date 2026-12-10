@@ -86,3 +86,32 @@ jobs:
             /tmp/CCL-002-test.svg
             /tmp/CCL-002-test.png
           retention-days: 14
+
+  dashboard-build:
+    name: Dashboard verification (${{ matrix.app }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [omega/dashboard, vercel-ui]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ${{ matrix.app }}/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test:run --if-present
+      - run: npm run build
+      - run: npm audit --audit-level=high

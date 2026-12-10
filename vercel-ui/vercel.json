@@ -2,7 +2,7 @@
   "framework": "nextjs",
   "buildCommand": "cd vercel-ui && npm run build",
   "outputDirectory": "vercel-ui/.next",
-  "installCommand": "cd vercel-ui && npm install",
+  "installCommand": "cd vercel-ui && npm ci",
   "regions": ["sfo1", "iad1"],
   "headers": [
     {

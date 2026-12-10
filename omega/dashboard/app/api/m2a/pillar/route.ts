@@ -4,7 +4,7 @@ import type { M2ARequestEnvelope } from '../../../../lib/m2a/relevance-router'
 import { executeM2ARoute } from '../../../../lib/m2a/route-runtime'
 
 function requestPillarEnvelope(pillar: string): M2ARequestEnvelope {
-  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
+  const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14)
   return {
     message_id: `m2a_pillar_${stamp}`,
     protocol: 'mcp_to_all',

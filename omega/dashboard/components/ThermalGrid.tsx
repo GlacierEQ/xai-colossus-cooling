@@ -1,5 +1,4 @@
 'use client'
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
 import clsx from 'clsx'
 
 type Zone = { temp_c: number; status: string }

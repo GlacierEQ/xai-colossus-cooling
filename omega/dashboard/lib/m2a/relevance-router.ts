@@ -17,6 +17,7 @@ export interface M2ARequestEnvelope {
     suppress_irrelevant?: boolean
     bundle_strategy?: BundleStrategy
   }
+  auth?: { mode: 'api_key' }
   trace?: {
     session_id?: string
     audit?: boolean
