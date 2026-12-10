@@ -319,11 +319,19 @@ def test_current_nanofluid_manifest_replaces_and_clears_state(tmp_path):
         "circuits": [circuit],
     }
     path.write_text(json.dumps(manifest))
-    ingest = NanosphereIngest(manifest_path=str(path))
+    alerts = tmp_path / "alerts.ndjson"
+    ingest = NanosphereIngest(manifest_path=str(path), alert_log_path=str(alerts))
     state = ingest.load()["CIRCUIT-01"]
     assert state.effective_conductivity_w_mk == 0.667
     assert state.evidence_state == "MODELED_SCENARIO_NOT_TELEMETRY"
     assert ingest.mean_conductivity_by_zone() == {"ZONE-A": 0.667}
+
+    circuit["replacement_due"] = True
+    path.write_text(json.dumps(manifest))
+    ingest.load()
+    alert = json.loads(alerts.read_text())
+    assert alert["action"] == "REVIEW_MODELED_REPLACEMENT"
+    assert alert["evidence_state"] == state.evidence_state
 
     manifest["circuits"].append(dict(circuit))
     path.write_text(json.dumps(manifest))
