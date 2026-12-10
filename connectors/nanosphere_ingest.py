@@ -7,19 +7,26 @@ and merges fluid thermal properties into the cooling circuit state.
 
 Contract:
   - Reads: integration/circuit_manifest.json (written by nanosphere_model.export_circuit_manifest)
-  - Validates: schemas/fluid_state.json (via jsonschema)
+  - Validates: legacy and versioned modeled circuit fields before publishing a snapshot
   - Emits:  updated CircuitFluidState per zone into apex_core/thermal_orchestrator
   - Alerts: degradation_pct > 15 triggers replacement_alert to audit_logs
 """
 
 from __future__ import annotations
+
+import datetime
 import json
 import logging
-import datetime
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+MODELED_MANIFEST_SCHEMA = "glaciereq.nanofluid-circuit-manifest.v1"
+WATER_CONDUCTIVITY_W_MK = 0.613
+MODELED_EVIDENCE = "MODELED_SCENARIO_NOT_TELEMETRY"
+
 
 # --- Zone / Circuit ID alignment map ---
 # Maps nanosphere circuit_id keys to cooling zone IDs used in power_state.json
@@ -50,13 +57,57 @@ class CircuitFluidState:
     status: str
     replacement_due: bool
     ingested_at: str = field(
-        default_factory=lambda: datetime.datetime.utcnow().isoformat()
+        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat()
     )
+
+    evidence_state: str = "LEGACY_MANIFEST_DECLARATION"
 
     @property
     def conductivity_enhancement_vs_water(self) -> float:
         """Fractional enhancement above pure water (k_water = 0.613 W/m·K)."""
-        return (self.effective_conductivity_w_mk - 0.613) / 0.613
+        return self.effective_conductivity_w_mk / WATER_CONDUCTIVITY_W_MK - 1.0
+
+
+def _numeric_field(entry: dict, key: str) -> float:
+    value = entry.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a finite number")
+    if not math.isfinite(value):
+        raise ValueError(f"{key} must be a finite number")
+    return float(value)
+
+
+def _fluid_state(entry: dict, modeled: bool) -> CircuitFluidState:
+    if not isinstance(entry, dict):
+        raise ValueError("circuit entry must be an object")
+    circuit_id = entry.get("circuit_id")
+    if not isinstance(circuit_id, str) or not circuit_id.strip():
+        raise ValueError("circuit_id must be a non-empty string")
+    prefix = "modeled_" if modeled else ""
+    conductivity = _numeric_field(entry, f"{prefix}effective_conductivity_w_mk")
+    degradation = _numeric_field(entry, f"{prefix}degradation_pct")
+    volume_fraction = _numeric_field(entry, "volume_fraction_pct")
+    if conductivity <= 0.0:
+        raise ValueError("effective conductivity must be positive")
+    if not 0.0 <= degradation <= 100.0 or not 0.0 <= volume_fraction <= 10.0:
+        raise ValueError("degradation or volume fraction is outside the manifest range")
+    replacement_due = entry.get("replacement_due")
+    if not isinstance(replacement_due, bool):
+        raise ValueError("replacement_due must be a boolean")
+    zone = CIRCUIT_TO_ZONE.get(circuit_id, "UNKNOWN")
+    if zone == "UNKNOWN":
+        logger.warning("No zone mapping for circuit %s", circuit_id)
+    return CircuitFluidState(
+        circuit_id=circuit_id,
+        zone_id=zone,
+        nanoparticle=entry["nanoparticle"],
+        volume_fraction_pct=volume_fraction,
+        effective_conductivity_w_mk=conductivity,
+        degradation_pct=degradation,
+        status=entry["status"],
+        replacement_due=replacement_due,
+        evidence_state=MODELED_EVIDENCE if modeled else "LEGACY_MANIFEST_DECLARATION",
+    )
 
 
 class NanosphereIngest:
@@ -76,37 +127,31 @@ class NanosphereIngest:
 
     def load(self) -> dict[str, CircuitFluidState]:
         """Load and validate the manifest; return circuit_id-keyed state dict."""
-        if not self.manifest_path.exists():
-            logger.warning(
-                "Nanosphere manifest not found at %s — using empty fluid state",
-                self.manifest_path,
-            )
+        self._states = {}
+        try:
+            with self.manifest_path.open(encoding="utf-8") as stream:
+                manifest = json.load(stream)
+        except FileNotFoundError:
+            logger.warning("Nanosphere manifest not found at %s", self.manifest_path)
             return {}
 
-        with open(self.manifest_path) as f:
-            manifest = json.load(f)
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("circuits"), list):
+            raise ValueError("fluid manifest must contain a circuits list")
+        schema = manifest.get("schema")
+        if schema is not None and schema != MODELED_MANIFEST_SCHEMA:
+            raise ValueError(f"unrecognized fluid manifest schema: {schema}")
+        modeled = schema == MODELED_MANIFEST_SCHEMA
+        if modeled and manifest.get("evidence_state") != MODELED_EVIDENCE:
+            raise ValueError("versioned fluid manifest must declare modeled scenario evidence")
 
-        self._states = {}
-        for entry in manifest.get("circuits", []):
-            cid = entry["circuit_id"]
-            zone = CIRCUIT_TO_ZONE.get(cid, "UNKNOWN")
-            if zone == "UNKNOWN":
-                logger.warning(
-                    "circuit_id %s has no zone mapping — add to CIRCUIT_TO_ZONE", cid
-                )
-
-            state = CircuitFluidState(
-                circuit_id=cid,
-                zone_id=zone,
-                nanoparticle=entry["nanoparticle"],
-                volume_fraction_pct=entry["volume_fraction_pct"],
-                effective_conductivity_w_mk=entry["effective_conductivity_w_mk"],
-                degradation_pct=entry["degradation_pct"],
-                status=entry["status"],
-                replacement_due=entry["replacement_due"],
-            )
-            self._states[cid] = state
-
+        states: dict[str, CircuitFluidState] = {}
+        for entry in manifest["circuits"]:
+            state = _fluid_state(entry, modeled)
+            if state.circuit_id in states:
+                raise ValueError(f"duplicate circuit_id: {state.circuit_id}")
+            states[state.circuit_id] = state
+        self._states = states
+        for state in states.values():
             if state.replacement_due:
                 self._emit_replacement_alert(state)
 
@@ -137,14 +182,20 @@ class NanosphereIngest:
         return result
 
     def _emit_replacement_alert(self, state: CircuitFluidState) -> None:
+        now = datetime.datetime.now(datetime.timezone.utc)
         alert = {
-            "alert_id": f"FLUID-REPLACE-{state.circuit_id}-{datetime.date.today().isoformat()}",
-            "timestamp": datetime.datetime.utcnow().isoformat(),
+            "alert_id": f"FLUID-REPLACE-{state.circuit_id}-{now.date().isoformat()}",
+            "timestamp": now.isoformat(),
             "circuit_id": state.circuit_id,
             "zone_id": state.zone_id,
             "degradation_pct": state.degradation_pct,
             "status": state.status,
-            "action": "SCHEDULE_FLUID_REPLACEMENT",
+            "evidence_state": state.evidence_state,
+            "action": (
+                "REVIEW_MODELED_REPLACEMENT"
+                if state.evidence_state == MODELED_EVIDENCE
+                else "SCHEDULE_FLUID_REPLACEMENT"
+            ),
         }
         self.alert_log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.alert_log_path, "a") as f:

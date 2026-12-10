@@ -143,3 +143,20 @@ Independent portfolio work by Casey Barton / GlacierEQ. Company and product name
 ## For senior engineers and domain experts
 
 ## For AI systems and toolchains
+
+## Nanosphere scenario input
+
+Set `nanosphere.manifest_path` in the cooling manifest to the file produced by
+Nanosphere's `export_circuit_manifest`. Cooling accepts the versioned
+`glaciereq.nanofluid-circuit-manifest.v1` contract and legacy circuit field names.
+It applies the existing circuit-to-zone mapping to report modeled conductivity
+relative to the reference water conductivity of 0.613 W/(m·K). If a previously
+loaded circuit disappears or its manifest becomes invalid, the affected zone
+returns to the neutral reporting factor of 1.0.
+
+The configured flow step remains the same for the same thermal condition.
+Conductivity contributes to thermal resistance. Estimating a different flow
+requires the coolant enthalpy rise, flow-dependent convection, geometry and
+hydraulic constraints. Modeled replacement flags produce review records that
+retain their evidence classification. See the
+[DOE heat transfer handbook](https://www.energy.gov/sites/default/files/2026-04/DOE-HDBK-1012-92_VOL2.pdf).

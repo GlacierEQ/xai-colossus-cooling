@@ -132,9 +132,7 @@ class APEXPiston:
 
 
 class MICROWAVEPiston(APEXPiston):
-    """APEX Tier — Parallel hyperspeed thermal sweeps.
-    v1.2: applies nanosphere conductivity_factor to liquid flow calculation.
-    """
+    """Evaluate simulated zone temperatures and apply configured flow steps."""
 
     def __init__(self, thresholds=None, tick_cfg=None):
         super().__init__("MICROWAVE", "APEX", thresholds, tick_cfg)
@@ -148,12 +146,9 @@ class MICROWAVEPiston(APEXPiston):
     async def _sweep_zone(self, zone: CoolingZone) -> dict:
         zone.compute_thermals(self.thresholds)
         max_crac = self.tick_cfg.get("max_crac_units", 8)
-        # Nanofluids improve heat transfer — reduce required flow by conductivity_factor.
-        # Guard against conductivity_factor <= 0 (should never occur after invariant
-        # checks in nanosphere_bridge, but defensive division is mandatory at this layer).
-        lpm_boost_base = self.tick_cfg.get("liquid_boost_lpm", 10.0)
-        cf = max(zone.conductivity_factor, 1.0)  # floor at 1.0 (pure water baseline)
-        lpm_boost = lpm_boost_base / cf
+        # Conductivity affects thermal resistance. A different flow step
+        # requires a fluid energy balance and a hydraulic/heat-transfer model.
+        lpm_boost = 0.0
         crac_thr = self.thresholds.get("zone_crac_boost_c", 75)
         liq_thr = self.thresholds.get("zone_liquid_boost_c", 80)
         action = "nominal"
@@ -161,6 +156,7 @@ class MICROWAVEPiston(APEXPiston):
             zone.crac_units_active = min(zone.crac_units_active + 2, max_crac)
             action = "crac_increased"
         if zone.peak_temp > liq_thr:
+            lpm_boost = self.tick_cfg.get("liquid_boost_lpm", 10.0)
             zone.liquid_cooling_flow_lpm += lpm_boost
             action = "liquid_boosted"
         # Budget guard — warn if zone draw exceeds thermal budget by >5%
@@ -180,7 +176,7 @@ class MICROWAVEPiston(APEXPiston):
             "zone": zone.zone_id,
             "peak": zone.peak_temp,
             "action": action,
-            "conductivity_factor": round(cf, 4),
+            "conductivity_factor": round(zone.conductivity_factor, 4),
             "lpm_boost_applied": round(lpm_boost, 2),
             "budget_overrun": budget_warn,
         }
@@ -405,6 +401,7 @@ class APEXThermalOrchestrator:
         self._telemetry = None
         self._aspen = None
         self._nanosphere = None  # v1.2
+        self._nanosphere_zone_ids: set[str] = set()
         self._power_bridge = None  # v1.2
         self._init_connectors()
 
@@ -462,8 +459,10 @@ class APEXThermalOrchestrator:
                     "alert_log_path", "audit_logs/fluid_replacement_alerts.ndjson"
                 ),
             )
-            self._nanosphere.load()
-            self.logger.info("Nanosphere fluid connector: ONLINE")
+            if self._nanosphere.load():
+                self.logger.info("Nanosphere fluid manifest loaded")
+            else:
+                self.logger.info("Nanosphere fluid data unavailable")
         except Exception as e:
             self.logger.warning(f"Nanosphere connector unavailable (offline mode): {e}")
 
@@ -516,28 +515,24 @@ class APEXThermalOrchestrator:
         """Pull latest nanosphere conductivity factors and stamp onto zones."""
         if not self._nanosphere:
             return
+        from connectors.nanosphere_ingest import WATER_CONDUCTIVITY_W_MK
+
         try:
             self._nanosphere.load()
-            cmap: Dict[str, float] = {}
-            for zone_id, states in self._nanosphere.by_zone().items():
-                # Mean conductivity enhancement factor across all circuits in zone.
-                # Factor of 1.0 = pure water. 1.05 = 5% enhancement.
-                cmap[zone_id] = sum(
-                    s.conductivity_enhancement_vs_water + 1.0 for s in states
-                ) / len(states)
-            for zone in self.zones:
-                if zone.zone_id in cmap:
-                    prev = zone.conductivity_factor
-                    zone.conductivity_factor = cmap[zone.zone_id]
-                    if abs(zone.conductivity_factor - prev) > 0.02:
-                        self.logger.info(
-                            "Zone %s conductivity_factor updated %.4f → %.4f",
-                            zone.zone_id,
-                            prev,
-                            zone.conductivity_factor,
-                        )
-        except Exception as e:
-            self.logger.warning(f"Nanosphere refresh failed: {e}")
+            factors = {
+                zone_id: conductivity / WATER_CONDUCTIVITY_W_MK
+                for zone_id, conductivity in self._nanosphere.mean_conductivity_by_zone().items()
+            }
+        except (OSError, ValueError, KeyError) as exc:
+            self.logger.warning("Nanosphere refresh failed: %s", exc)
+            factors = {}
+
+        for zone in self.zones:
+            if zone.zone_id in factors:
+                zone.conductivity_factor = factors[zone.zone_id]
+            elif zone.zone_id in self._nanosphere_zone_ids:
+                zone.conductivity_factor = 1.0
+        self._nanosphere_zone_ids = set(factors)
 
     def _refresh_zone_budgets(self, power_snapshot: dict = None):
         """Update each zone's thermal_budget_kw from the power_state bridge."""

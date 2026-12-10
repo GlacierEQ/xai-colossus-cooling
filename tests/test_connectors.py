@@ -5,6 +5,7 @@ Run: pytest tests/test_connectors.py -v
 """
 
 import json
+
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -238,8 +239,8 @@ class TestMCPRouter:
     @pytest.mark.asyncio
     async def test_zone_snapshot_offline(self):
         from mastermind_fusion.mcp_router import (
-            MCPRouter,
             MCPRequest,
+            MCPRouter,
             RequestType,
             ResponseStatus,
         )
@@ -252,7 +253,7 @@ class TestMCPRouter:
 
     @pytest.mark.asyncio
     async def test_unknown_request_type_returns_error(self):
-        from mastermind_fusion.mcp_router import MCPRouter, MCPRequest, ResponseStatus
+        from mastermind_fusion.mcp_router import MCPRequest, MCPRouter, ResponseStatus
 
         router = MCPRouter(orchestrator=None)
         req = MCPRequest.__new__(MCPRequest)
@@ -275,8 +276,8 @@ class TestMCPRouter:
 
         monkeypatch.setattr(mcp_mod, "ASPEN_LOG_PATH", tmp_path / "aspen.ndjson")
         from mastermind_fusion.mcp_router import (
-            MCPRouter,
             MCPRequest,
+            MCPRouter,
             RequestType,
             ResponseStatus,
         )
@@ -294,3 +295,57 @@ class TestMCPRouter:
         assert resp.data["fanned_out"] is True
         log_path = tmp_path / "aspen.ndjson"
         assert log_path.exists()
+
+
+def test_current_nanofluid_manifest_replaces_and_clears_state(tmp_path):
+    from connectors.nanosphere_ingest import NanosphereIngest
+
+    path = tmp_path / "circuit_manifest.json"
+    circuit = {
+        "batch_id": "test-batch",
+        "circuit_id": "CIRCUIT-01",
+        "base_fluid": "water",
+        "nanoparticle": "Al2O3",
+        "volume_fraction_pct": 3.0,
+        "modeled_effective_conductivity_w_mk": 0.667,
+        "modeled_degradation_pct": 2.5,
+        "measured_conductivity_w_mk": 0.7,
+        "status": "active",
+        "replacement_due": False,
+    }
+    manifest = {
+        "schema": "glaciereq.nanofluid-circuit-manifest.v1",
+        "evidence_state": "MODELED_SCENARIO_NOT_TELEMETRY",
+        "circuits": [circuit],
+    }
+    path.write_text(json.dumps(manifest))
+    ingest = NanosphereIngest(manifest_path=str(path))
+    state = ingest.load()["CIRCUIT-01"]
+    assert state.effective_conductivity_w_mk == 0.667
+    assert state.evidence_state == "MODELED_SCENARIO_NOT_TELEMETRY"
+    assert ingest.mean_conductivity_by_zone() == {"ZONE-A": 0.667}
+
+    manifest["circuits"].append(dict(circuit))
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="duplicate circuit_id"):
+        ingest.load()
+    assert ingest.by_zone() == {}
+
+    path.write_text(json.dumps(CIRCUIT_MANIFEST))
+    assert ingest.load()
+    path.unlink()
+    assert ingest.load() == {}
+    assert ingest.by_zone() == {}
+
+
+@pytest.mark.parametrize("bad_conductivity", [0.0, -0.6, float("nan"), True, "0.6"])
+def test_nanofluid_rejects_invalid_conductivity(tmp_path, bad_conductivity):
+    from connectors.nanosphere_ingest import NanosphereIngest
+
+    path = tmp_path / "circuit_manifest.json"
+    entry = dict(CIRCUIT_MANIFEST["circuits"][0])
+    entry["effective_conductivity_w_mk"] = bad_conductivity
+    path.write_text(json.dumps({"circuits": [entry]}))
+    ingest = NanosphereIngest(manifest_path=str(path))
+    with pytest.raises(ValueError, match="conductivity"):
+        ingest.load()

@@ -339,3 +339,14 @@ class TestOrchestratorIntegration:
         orch = self.build_orch()
         await orch.tick_cycle()
         await orch.tick_cycle()
+
+
+@pytest.mark.asyncio
+async def test_nanofluid_conductivity_does_not_reduce_simulated_flow_boost():
+    piston = MICROWAVEPiston(DEFAULT_THRESHOLDS, DEFAULT_TICK_CFG)
+    zone = make_zone(temps=[82.0])
+    zone.conductivity_factor = 1.25
+    result = await piston.execute({"zones": [zone]})
+    assert zone.liquid_cooling_flow_lpm == 10.0
+    assert result["results"][0]["conductivity_factor"] == 1.25
+    assert result["results"][0]["lpm_boost_applied"] == 10.0

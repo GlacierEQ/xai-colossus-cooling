@@ -33,6 +33,7 @@ jobs:
           python -m pytest \
             tests/test_portfolio_truth_surface.py \
             tests/test_thermal_core.py \
+            tests/test_connectors.py \
             -q
 
   blueprint-smoke:
