@@ -350,3 +350,51 @@ async def test_nanofluid_conductivity_does_not_reduce_simulated_flow_boost():
     assert zone.liquid_cooling_flow_lpm == 10.0
     assert result["results"][0]["conductivity_factor"] == 1.25
     assert result["results"][0]["lpm_boost_applied"] == 10.0
+
+
+@pytest.mark.asyncio
+async def test_energy_snapshot_budget_is_independent_of_draw(tmp_path):
+    import json
+
+    path = tmp_path / "power_state.json"
+    manifest = dict(MINIMAL_MANIFEST, power_state={"snapshot_path": str(path)})
+    governor = APEXThermalOrchestrator(mode=CoolingMode.COLOSSUS, manifest=manifest)
+    zone = make_zone(zone_id="ZONE-A", temps=[82.0])
+    zone.nodes[0].power_watts = 22_000
+    zone.thermal_budget_kw = 90.0
+    governor.register_zone(zone)
+    path.write_text(json.dumps({
+        "schema": "glaciereq.energy.power-state.v1",
+        "evidence_state": "MODEL_INPUTS_NOT_FACILITY_TELEMETRY",
+        "total_draw_kw": 7.125,
+        "zones": [{"zone_id": zone.zone_id, "budget_kw": 20.0, "draw_kw": 7.125}],
+    }))
+    piston = MICROWAVEPiston(DEFAULT_THRESHOLDS, DEFAULT_TICK_CFG)
+    try:
+        governor._refresh_zone_budgets()
+        result = (await piston.execute({"zones": [zone]}))["results"][0]
+        assert result["budget_overrun"] is True
+        assert result["declared_budget_kw"] == 20.0
+        assert result["energy_snapshot_draw_kw"] == 7.125
+        assert result["energy_snapshot_evidence_state"] == "MODEL_INPUTS_NOT_FACILITY_TELEMETRY"
+        assert zone.thermal_budget_kw == 90.0
+
+        governor._refresh_zone_budgets({"zones": [{"zone_id": zone.zone_id, "draw_kw": 1.0}]})
+        result = (await piston.execute({"zones": [zone]}))["results"][0]
+        assert result["budget_overrun"] is False
+        assert result["declared_budget_kw"] == 90.0
+        assert result["energy_snapshot_draw_kw"] == 1.0
+
+        governor._refresh_zone_budgets({"zones": [{
+            "zone_id": zone.zone_id, "draw_kw": 1.0, "budget_kw": 0.0,
+        }]})
+        result = (await piston.execute({"zones": [zone]}))["results"][0]
+        assert result["budget_overrun"] is True
+        assert result["declared_budget_kw"] == 0.0
+
+        path.unlink()
+        governor._refresh_zone_budgets()
+        assert zone.declared_budget_kw == 90.0
+        assert zone.energy_snapshot_draw_kw is None
+    finally:
+        await governor.aspen_logger.shutdown()

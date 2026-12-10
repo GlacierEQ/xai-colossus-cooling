@@ -160,3 +160,13 @@ requires the coolant enthalpy rise, flow-dependent convection, geometry and
 hydraulic constraints. Modeled replacement flags produce review records that
 retain their evidence classification. See the
 [DOE heat transfer handbook](https://www.energy.gov/sites/default/files/2026-04/DOE-HDBK-1012-92_VOL2.pdf).
+
+## Energy exchange snapshot
+
+Set `power_state.snapshot_path` in the Cooling manifest to the Energy model's
+`export_power_state(path)` output. The versioned exchange uses kW for both
+`draw_kw` and `budget_kw`. The zone snapshot reports Energy's draw separately
+from the declared limit used for overrun checks. A legacy draw-only snapshot,
+an unreadable file, or a removed zone leaves the locally configured budget
+available as a fallback. An explicit zero budget in a valid snapshot still
+participates in the check.

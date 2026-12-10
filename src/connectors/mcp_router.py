@@ -252,6 +252,7 @@ class MCPRouterConnector:
                     for zone in matched:
                         prev = zone.thermal_budget_kw
                         zone.thermal_budget_kw = budget_kw
+                        zone.energy_budget_kw = None
                         self.logger.log_event(
                             {
                                 "event": "ZONE_BUDGET_OVERRIDE",
@@ -303,7 +304,9 @@ class MCPRouterConnector:
                         "active_mode": zone.active_mode.value,
                         "crac_units_active": zone.crac_units_active,
                         "liquid_flow_lpm": round(zone.liquid_cooling_flow_lpm, 2),
-                        "thermal_budget_kw": round(zone.thermal_budget_kw, 2),
+                        "thermal_budget_kw": round(zone.declared_budget_kw or 0.0, 2),
+                        "energy_snapshot_draw_kw": zone.energy_snapshot_draw_kw,
+                        "energy_snapshot_evidence_state": zone.energy_snapshot_evidence_state,
                         "conductivity_factor": round(zone.conductivity_factor, 4),
                         "node_count": len(zone.nodes),
                         "nodes_in_alert": sum(

@@ -91,6 +91,15 @@ class CoolingZone:
     conductivity_factor: float = 1.0
     # v1.2: zone thermal budget from power_state (kW)
     thermal_budget_kw: float = 0.0
+    energy_budget_kw: float | None = None
+    energy_snapshot_draw_kw: float | None = None
+    energy_snapshot_evidence_state: str | None = None
+
+    @property
+    def declared_budget_kw(self) -> float | None:
+        if self.energy_budget_kw is not None:
+            return self.energy_budget_kw
+        return self.thermal_budget_kw if self.thermal_budget_kw > 0 else None
 
     def compute_thermals(self, thresholds: dict = None):
         if not self.nodes:
@@ -159,18 +168,15 @@ class MICROWAVEPiston(APEXPiston):
             lpm_boost = self.tick_cfg.get("liquid_boost_lpm", 10.0)
             zone.liquid_cooling_flow_lpm += lpm_boost
             action = "liquid_boosted"
-        # Budget guard — warn if zone draw exceeds thermal budget by >5%
+        # Compare local node load with a declared limit, independent of the
+        # Energy model's separately reported draw.
         zone_draw_kw = sum(n.power_watts for n in zone.nodes) / 1000.0
-        budget_warn = (
-            zone.thermal_budget_kw > 0 and zone_draw_kw > zone.thermal_budget_kw * 1.05
-        )
+        budget_kw = zone.declared_budget_kw
+        budget_warn = budget_kw is not None and zone_draw_kw > budget_kw * 1.05
         if budget_warn:
             self.logger.warning(
-                "BUDGET OVERRUN zone=%s draw=%.1f kW budget=%.1f kW (%.1f%%)",
-                zone.zone_id,
-                zone_draw_kw,
-                zone.thermal_budget_kw,
-                (zone_draw_kw / zone.thermal_budget_kw - 1) * 100,
+                "BUDGET OVERRUN zone=%s draw=%.1f kW budget=%.1f kW",
+                zone.zone_id, zone_draw_kw, budget_kw,
             )
         return {
             "zone": zone.zone_id,
@@ -179,6 +185,9 @@ class MICROWAVEPiston(APEXPiston):
             "conductivity_factor": round(zone.conductivity_factor, 4),
             "lpm_boost_applied": round(lpm_boost, 2),
             "budget_overrun": budget_warn,
+            "declared_budget_kw": budget_kw,
+            "energy_snapshot_draw_kw": zone.energy_snapshot_draw_kw,
+            "energy_snapshot_evidence_state": zone.energy_snapshot_evidence_state,
         }
 
 
@@ -470,8 +479,13 @@ class APEXThermalOrchestrator:
         try:
             from connectors.power_state_bridge import PowerStateBridge
 
-            self._power_bridge = PowerStateBridge()
-            self.logger.info("PowerState bridge: ONLINE")
+            power_path = self.manifest.get("power_state", {}).get("snapshot_path")
+            self._power_bridge = (
+                PowerStateBridge(power_state_path=power_path)
+                if power_path is not None
+                else PowerStateBridge()
+            )
+            self.logger.info("PowerState bridge initialized")
         except Exception as e:
             self.logger.warning(f"PowerState bridge unavailable (offline mode): {e}")
 
@@ -541,14 +555,17 @@ class APEXThermalOrchestrator:
         try:
             budgets = (
                 self._power_bridge.load_from_dict(power_snapshot)
-                if power_snapshot
+                if power_snapshot is not None
                 else self._power_bridge.load_from_file()
             )
-            for zone in self.zones:
-                if zone.zone_id in budgets:
-                    zone.thermal_budget_kw = budgets[zone.zone_id].total_draw_kw
-        except Exception as e:
-            self.logger.warning(f"Power budget refresh failed: {e}")
+        except (OSError, TypeError, ValueError) as exc:
+            self.logger.warning("Power budget refresh failed: %s", exc)
+            budgets = {}
+        for zone in self.zones:
+            state = budgets.get(zone.zone_id)
+            zone.energy_budget_kw = state.declared_budget_kw if state else None
+            zone.energy_snapshot_draw_kw = state.total_draw_kw if state else None
+            zone.energy_snapshot_evidence_state = state.evidence_state if state else None
 
     # ------------------------------------------------------------------
     # Zone registration

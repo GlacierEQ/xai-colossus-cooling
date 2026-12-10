@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -131,3 +134,56 @@ async def test_full_versioned_composition_receipt(tmp_path: Path) -> None:
         "security_incidents_inferred_from_entropy": 0,
         "live_infrastructure_discovery": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_energy_export_reaches_cooling_zone_snapshot(tmp_path: Path) -> None:
+    energy = WAVE_ROOT / "xai-colossus-energy"
+    power_state = tmp_path / "power_state.json"
+    export_scenario = dedent("""
+        import sys
+        sys.path.insert(0, sys.argv[1])
+        from power_budget_model import PowerBudgetConfig, PowerBudgetModel
+
+        model = PowerBudgetModel(PowerBudgetConfig(zone_budgets_mw={"A": 0.020}))
+        model.update_rack_power("input-rack", "A", 7.125)
+        model.export_power_state(sys.argv[2])
+    """)
+    subprocess.run(
+        [sys.executable, "-c", export_scenario, str(energy / "src"), str(power_state)],
+        cwd=tmp_path,
+        check=True,
+    )
+    paths = {"cooling": ROOT, "servers": SERVERS_ROOT, "security": SECURITY_ROOT}
+    revisions = {
+        name: subprocess.check_output(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True
+        ).strip()
+        for name, checkout in paths.items()
+    }
+    manifest = dict(FIXTURE_MANIFEST, power_state={"snapshot_path": str(power_state)})
+    manifest["tick_config"] = dict(
+        FIXTURE_MANIFEST["tick_config"], connector_refresh_every_n_ticks=1
+    )
+    receipt = await compose(
+        composition_id="energy-power-snapshot-fixture",
+        component_revisions=revisions,
+        servers_checkout=SERVERS_ROOT,
+        security_checkout=SECURITY_ROOT,
+        manifest=manifest,
+        zones=[_fixture_zone()],
+        router_requests=[{
+            "request_type": "request_zone_snapshot",
+            "request_id": "550e8400-e29b-41d4-a716-446655440002",
+            "source_agent": "energy-exchange-fixture",
+            "severity": "INFO",
+            "timestamp": "2026-08-20T00:00:00Z",
+        }],
+        audit_log_path=tmp_path / "composition.ndjson",
+    )
+
+    zone = receipt["router"]["responses"][0]["result"]["zones"][0]
+    assert zone["thermal_budget_kw"] == 20.0
+    assert zone["energy_snapshot_draw_kw"] == 7.125
+    assert zone["energy_snapshot_evidence_state"] == "MODEL_INPUTS_NOT_FACILITY_TELEMETRY"
+    assert receipt["servers"]["placement"]["ok"] is True

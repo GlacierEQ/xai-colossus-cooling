@@ -17,10 +17,21 @@ Do NOT duplicate zone ID logic here — import from nanosphere_ingest.
 from __future__ import annotations
 import json
 import logging
+import math
 from dataclasses import dataclass
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+POWER_STATE_SCHEMA = "glaciereq.energy.power-state.v1"
+POWER_STATE_EVIDENCE = "MODEL_INPUTS_NOT_FACILITY_TELEMETRY"
+
+
+def _nonnegative_kw(value: object, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a number")
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{field} must be finite and nonnegative")
+    return float(value)
 
 # Canonical zone IDs — must match power_state.json zone_id values
 VALID_ZONES = {"ZONE-A", "ZONE-B", "ZONE-C", "ZONE-D"}
@@ -40,6 +51,8 @@ class ZoneThermalBudget:
     rack_count: int
     avg_inlet_temp_c: Optional[float]
     avg_outlet_temp_c: Optional[float]
+    declared_budget_kw: float | None = None
+    evidence_state: str = "LEGACY_SNAPSHOT_DECLARATION"
 
     @property
     def delta_t(self) -> Optional[float]:
@@ -77,7 +90,15 @@ class PowerStateBridge:
 
     def load_from_dict(self, snapshot: dict) -> dict[str, ZoneThermalBudget]:
         """Parse a PowerState dict (already loaded from JSON) into zone budgets."""
-        self._snapshot = snapshot
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("zones"), list):
+            raise ValueError("power state must contain a zones list")
+        schema = snapshot.get("schema")
+        if schema is not None and schema != POWER_STATE_SCHEMA:
+            raise ValueError(f"unrecognized power state schema: {schema}")
+        if schema == POWER_STATE_SCHEMA and snapshot.get("evidence_state") != POWER_STATE_EVIDENCE:
+            raise ValueError("versioned power state must declare modeled evidence")
+        if "total_draw_kw" in snapshot:
+            _nonnegative_kw(snapshot["total_draw_kw"], "total_draw_kw")
         pue = snapshot.get("pue")
         if pue and pue > PUE_ALERT_THRESHOLD:
             logger.warning(
@@ -86,27 +107,38 @@ class PowerStateBridge:
                 PUE_ALERT_THRESHOLD,
             )
 
-        self._budgets = {}
-        for zone_data in snapshot.get("zones", []):
+        budgets: dict[str, ZoneThermalBudget] = {}
+        for zone_data in snapshot["zones"]:
+            if not isinstance(zone_data, dict) or not isinstance(zone_data.get("zone_id"), str):
+                raise ValueError("power state zone requires a zone_id string")
             zid = zone_data["zone_id"]
             if zid not in VALID_ZONES:
                 logger.warning("Unknown zone_id %s in power_state — skipping", zid)
                 continue
-            self._budgets[zid] = ZoneThermalBudget(
+            if zid in budgets:
+                raise ValueError(f"duplicate power state zone: {zid}")
+            declared_budget = zone_data.get("budget_kw")
+            if schema == POWER_STATE_SCHEMA or "budget_kw" in zone_data:
+                declared_budget = _nonnegative_kw(declared_budget, "budget_kw")
+            budgets[zid] = ZoneThermalBudget(
                 zone_id=zid,
-                total_draw_kw=zone_data["draw_kw"],
+                total_draw_kw=_nonnegative_kw(zone_data.get("draw_kw"), "draw_kw"),
                 compute_kw=zone_data.get("compute_kw", 0.0),
                 cooling_kw=zone_data.get("cooling_kw", 0.0),
                 rack_count=zone_data.get("rack_count", 0),
                 avg_inlet_temp_c=zone_data.get("avg_inlet_temp_c"),
                 avg_outlet_temp_c=zone_data.get("avg_outlet_temp_c"),
+                declared_budget_kw=declared_budget,
+                evidence_state=(POWER_STATE_EVIDENCE if schema == POWER_STATE_SCHEMA else "LEGACY_SNAPSHOT_DECLARATION"),
             )
 
+        self._snapshot = snapshot
+        self._budgets = budgets
         logger.info(
-            "PowerStateBridge: loaded %d zones, total_draw=%.1f kW, PUE=%.3f",
+            "PowerStateBridge: loaded %d zones, total_draw=%s kW, PUE=%s",
             len(self._budgets),
-            snapshot.get("total_draw_kw", 0),
-            pue or 0,
+            snapshot.get("total_draw_kw", "unreported"),
+            pue if pue is not None else "unreported",
         )
         return self._budgets
 
