@@ -529,14 +529,9 @@ class APEXThermalOrchestrator:
         """Pull latest nanosphere conductivity factors and stamp onto zones."""
         if not self._nanosphere:
             return
-        from connectors.nanosphere_ingest import WATER_CONDUCTIVITY_W_MK
-
         try:
             self._nanosphere.load()
-            factors = {
-                zone_id: conductivity / WATER_CONDUCTIVITY_W_MK
-                for zone_id, conductivity in self._nanosphere.mean_conductivity_by_zone().items()
-            }
+            factors = self._nanosphere.conductivity_factors_by_zone()
         except (OSError, ValueError, KeyError) as exc:
             self.logger.warning("Nanosphere refresh failed: %s", exc)
             factors = {}

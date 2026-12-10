@@ -61,11 +61,12 @@ class CircuitFluidState:
     )
 
     evidence_state: str = "LEGACY_MANIFEST_DECLARATION"
+    water_reference_conductivity_w_mk: float = WATER_CONDUCTIVITY_W_MK
 
     @property
     def conductivity_enhancement_vs_water(self) -> float:
-        """Fractional enhancement above pure water (k_water = 0.613 W/m·K)."""
-        return self.effective_conductivity_w_mk / WATER_CONDUCTIVITY_W_MK - 1.0
+        """Fractional enhancement against the manifest or legacy water reference."""
+        return self.effective_conductivity_w_mk / self.water_reference_conductivity_w_mk - 1.0
 
 
 def _numeric_field(entry: dict, key: str) -> float:
@@ -85,6 +86,12 @@ def _fluid_state(entry: dict, modeled: bool) -> CircuitFluidState:
         raise ValueError("circuit_id must be a non-empty string")
     prefix = "modeled_" if modeled else ""
     conductivity = _numeric_field(entry, f"{prefix}effective_conductivity_w_mk")
+    water_reference = WATER_CONDUCTIVITY_W_MK
+    reference_key = "modeled_water_reference_conductivity_w_mk"
+    if modeled and reference_key in entry:
+        water_reference = _numeric_field(entry, reference_key)
+        if water_reference <= 0.0:
+            raise ValueError(f"{reference_key} must be positive")
     degradation = _numeric_field(entry, f"{prefix}degradation_pct")
     volume_fraction = _numeric_field(entry, "volume_fraction_pct")
     if conductivity <= 0.0:
@@ -107,6 +114,7 @@ def _fluid_state(entry: dict, modeled: bool) -> CircuitFluidState:
         status=entry["status"],
         replacement_due=replacement_due,
         evidence_state=MODELED_EVIDENCE if modeled else "LEGACY_MANIFEST_DECLARATION",
+        water_reference_conductivity_w_mk=water_reference,
     )
 
 
@@ -181,6 +189,16 @@ class NanosphereIngest:
             )
         return result
 
+    def conductivity_factors_by_zone(self) -> dict[str, float]:
+        """Average circuit conductivity ratios against their own references."""
+        return {
+            zone: math.fsum(
+                state.effective_conductivity_w_mk / state.water_reference_conductivity_w_mk
+                for state in states
+            ) / len(states)
+            for zone, states in self.by_zone().items()
+        }
+
     def _emit_replacement_alert(self, state: CircuitFluidState) -> None:
         now = datetime.datetime.now(datetime.timezone.utc)
         alert = {
@@ -218,8 +236,4 @@ def get_zone_conductivity_factors(
     """
     ingest = NanosphereIngest(manifest_path=manifest_path)
     ingest.load()
-    return {
-        zone: sum(s.conductivity_enhancement_vs_water + 1.0 for s in states)
-        / len(states)
-        for zone, states in ingest.by_zone().items()
-    }
+    return ingest.conductivity_factors_by_zone()

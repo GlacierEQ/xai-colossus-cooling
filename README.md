@@ -150,7 +150,9 @@ Set `nanosphere.manifest_path` in the cooling manifest to the file produced by
 Nanosphere's `export_circuit_manifest`. Cooling accepts the versioned
 `glaciereq.nanofluid-circuit-manifest.v1` contract and legacy circuit field names.
 It applies the existing circuit-to-zone mapping to report modeled conductivity
-relative to the reference water conductivity of 0.613 W/(m·K). If a previously
+relative to the same-temperature water reference supplied by the versioned
+manifest. Earlier manifests use their historical reference of 0.613 W/(m·K).
+If a previously
 loaded circuit disappears or its manifest becomes invalid, the affected zone
 returns to the neutral reporting factor of 1.0.
 

@@ -357,3 +357,51 @@ def test_nanofluid_rejects_invalid_conductivity(tmp_path, bad_conductivity):
     ingest = NanosphereIngest(manifest_path=str(path))
     with pytest.raises(ValueError, match="conductivity"):
         ingest.load()
+
+
+def test_modeled_water_reference_keeps_warm_pure_water_at_neutral_factor(tmp_path):
+    from connectors.nanosphere_ingest import get_zone_conductivity_factors
+
+    path = tmp_path / "circuit_manifest.json"
+    path.write_text(json.dumps({
+        "schema": "glaciereq.nanofluid-circuit-manifest.v1",
+        "evidence_state": "MODELED_SCENARIO_NOT_TELEMETRY",
+        "circuits": [{
+            "circuit_id": "CIRCUIT-01",
+            "base_fluid": "water",
+            "nanoparticle": "Al2O3",
+            "volume_fraction_pct": 0.0,
+            "modeled_temperature_c": 60.0,
+            "modeled_water_reference_conductivity_w_mk": 0.651016,
+            "modeled_effective_conductivity_w_mk": 0.651016,
+            "modeled_degradation_pct": 0.0,
+            "status": "active",
+            "replacement_due": False,
+        }],
+    }))
+    assert get_zone_conductivity_factors(str(path)) == {"ZONE-A": 1.0}
+
+
+@pytest.mark.parametrize("invalid_reference", [None, True, -0.65, 0.0, "0.65"])
+def test_modeled_water_reference_must_be_finite_positive(tmp_path, invalid_reference):
+    from connectors.nanosphere_ingest import NanosphereIngest
+
+    path = tmp_path / "circuit_manifest.json"
+    path.write_text(json.dumps({
+        "schema": "glaciereq.nanofluid-circuit-manifest.v1",
+        "evidence_state": "MODELED_SCENARIO_NOT_TELEMETRY",
+        "circuits": [{
+            "circuit_id": "CIRCUIT-01",
+            "base_fluid": "water",
+            "nanoparticle": "Al2O3",
+            "volume_fraction_pct": 3.0,
+            "modeled_temperature_c": 60.0,
+            "modeled_water_reference_conductivity_w_mk": invalid_reference,
+            "modeled_effective_conductivity_w_mk": 0.667,
+            "modeled_degradation_pct": 0.0,
+            "status": "active",
+            "replacement_due": False,
+        }],
+    }))
+    with pytest.raises(ValueError, match="water_reference_conductivity"):
+        NanosphereIngest(manifest_path=str(path)).load()

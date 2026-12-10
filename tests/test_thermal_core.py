@@ -398,3 +398,45 @@ async def test_energy_snapshot_budget_is_independent_of_draw(tmp_path):
         assert zone.energy_snapshot_draw_kw is None
     finally:
         await governor.aspen_logger.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_tick_normalizes_each_circuit_before_averaging_and_resets_missing_data(tmp_path):
+    import json
+
+    path = tmp_path / "circuit_manifest.json"
+    common = {
+        "base_fluid": "water",
+        "nanoparticle": "Al2O3",
+        "modeled_degradation_pct": 0.0,
+        "status": "active",
+        "replacement_due": False,
+    }
+    path.write_text(json.dumps({
+        "schema": "glaciereq.nanofluid-circuit-manifest.v1",
+        "evidence_state": "MODELED_SCENARIO_NOT_TELEMETRY",
+        "circuits": [
+            dict(common, circuit_id="CIRCUIT-01", volume_fraction_pct=0.0,
+                 modeled_effective_conductivity_w_mk=0.651016,
+                 modeled_water_reference_conductivity_w_mk=0.651016),
+            dict(common, circuit_id="CIRCUIT-02", volume_fraction_pct=3.0,
+                 modeled_effective_conductivity_w_mk=0.660199,
+                 modeled_water_reference_conductivity_w_mk=0.606502),
+        ],
+    }))
+    manifest = dict(
+        MINIMAL_MANIFEST,
+        nanosphere={"manifest_path": str(path)},
+        tick_config=dict(DEFAULT_TICK_CFG, connector_refresh_every_n_ticks=1),
+    )
+    governor = APEXThermalOrchestrator(mode=CoolingMode.COLOSSUS, manifest=manifest)
+    zone = make_zone(zone_id="ZONE-A", temps=[72.0])
+    governor.register_zone(zone)
+    try:
+        await governor.tick_cycle()
+        assert zone.conductivity_factor == pytest.approx((1.0 + 0.660199 / 0.606502) / 2)
+        path.unlink()
+        await governor.tick_cycle()
+        assert zone.conductivity_factor == 1.0
+    finally:
+        await governor.aspen_logger.shutdown()
